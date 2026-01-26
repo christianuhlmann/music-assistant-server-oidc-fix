@@ -137,8 +137,69 @@ async def get_authenticated_user(request: web.Request, resource: str | None = No
     mass: MusicAssistant = request.app["mass"]
 
     # Check for Home Assistant Ingress connections
-    if is_request_from_ingress_proxy(request):
-        user = await resolve_ingress_user(mass, request.headers)
+    if is_request_from_ingress(request):
+        ingress_user_id = request.headers.get("X-Remote-User-ID")
+        ingress_username = request.headers.get("X-Remote-User-Name")
+        ingress_display_name = request.headers.get("X-Remote-User-Display-Name")
+
+        # Alternative auth providers may not provide username
+        ma_username = ingress_username or ingress_user_id
+
+        if not ingress_user_id:
+            return None
+
+        # Try to find existing user linked to this HA user ID
+        user = await mass.webserver.auth.get_user_by_provider_link(
+            AuthProviderType.HOME_ASSISTANT, ingress_user_id
+        )
+        if not user:
+            user = await mass.webserver.auth.get_user_by_username(ma_username)
+            if not user:
+                # New user - fetch details from HA
+                ha_username, ha_display_name, avatar_url = await get_ha_user_details(
+                    mass, ingress_user_id
+                )
+                role = await get_ha_user_role(mass, ingress_user_id)
+                user = await mass.webserver.auth.create_user(
+                    username=ha_username or ma_username,
+                    role=role,
+                    display_name=ha_display_name or ingress_display_name,
+                    avatar_url=avatar_url,
+                )
+
+            # Link to Home Assistant provider (or create the link if user already existed)
+            await mass.webserver.auth.link_user_to_provider(
+                user, AuthProviderType.HOME_ASSISTANT, ingress_user_id
+            )
+
+        # Update user with HA details if available (HA is source of truth)
+        # Fall back to ingress headers if API lookup doesn't return values
+        _, ha_display_name, avatar_url = await get_ha_user_details(mass, ingress_user_id)
+        final_display_name = ha_display_name or ingress_display_name
+        LOGGER.log(
+            VERBOSE_LOG_LEVEL,
+            "Ingress auth for user %s: ha_display_name=%s, ingress_display_name=%s, "
+            "final_display_name=%s, avatar_url=%s",
+            user.username,
+            ha_display_name,
+            ingress_display_name,
+            final_display_name,
+            avatar_url,
+        )
+        if final_display_name or avatar_url:
+            user = await mass.webserver.auth.update_user(
+                user,
+                display_name=final_display_name,
+                avatar_url=avatar_url,
+            )
+            LOGGER.log(
+                VERBOSE_LOG_LEVEL,
+                "Updated user %s: display_name=%s, avatar_url=%s",
+                user.username,
+                user.display_name,
+                user.avatar_url,
+            )
+
         # Store in request context
         request[USER_CONTEXT_KEY] = user
         return user
