@@ -110,7 +110,7 @@ transformers==5.25.1
 usearch==2.26.6
 uv>=0.8.0
 websocket-client==1.9.2
-wiim==0.4.1
+wiim==0.4.2
 xmltodict==1.0.4
 ya-passport-auth==2.3.0
 yadisk==3.4.1
